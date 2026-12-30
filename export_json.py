@@ -4,6 +4,7 @@
 import argparse
 import csv
 import json
+import math
 import os
 import sys
 
@@ -38,6 +39,11 @@ def resolve_archive_data(target_path):
             if os.path.exists(users_file) and os.path.exists(scores_file):
                 tasks_file = os.path.join(cand, "tasks", "index.html")
                 config_file = os.path.join(cand, "asset_config")
+                contests_file = os.path.join(cand, "contests", "index.html")
+                contests = {}
+                if os.path.exists(contests_file):
+                    with open(contests_file, encoding="utf-8") as f:
+                        contests = json.load(f)
 
                 with open(users_file, "r", encoding="utf-8") as f:
                     users = json.load(f)
@@ -53,6 +59,7 @@ def resolve_archive_data(target_path):
                         asset_cfg = json.load(f)
 
                 return {
+                    "contests": contests,
                     "users": users,
                     "scores": scores,
                     "tasks": tasks,
@@ -60,6 +67,31 @@ def resolve_archive_data(target_path):
                 }
 
     raise FileNotFoundError(f"Could not locate contest data for path or slug: '{target_path}'")
+
+
+def cms_round(value, precision):
+    # Match the CMS scoreboard's Math.round, including exact half points.
+    factor = 10 ** precision
+    scaled = value * factor
+    lower = math.floor(scaled)
+    rounded = lower + int(scaled - lower >= 0.5)
+    return rounded if precision == 0 else rounded / factor
+
+
+def cms_total(scores, tasks, contests):
+    if not contests:
+        return round(sum(scores.values()), 2)
+    subtotals = {}
+    default = next(iter(contests)) if len(contests) == 1 else None
+    for key, score in scores.items():
+        task = tasks.get(key, {})
+        contest = task.get("contest", default)
+        if "score_precision" in task:
+            score = cms_round(score, task["score_precision"])
+        subtotals[contest] = subtotals.get(contest, 0) + score
+    precision = {key: meta.get("score_precision", 2) for key, meta in contests.items()}
+    total = sum(cms_round(score, precision.get(key, 2)) for key, score in subtotals.items())
+    return cms_round(total, max(precision.values()))
 
 
 def compute_ranklist(data):
@@ -92,7 +124,7 @@ def compute_ranklist(data):
             if t_key not in u_scores:
                 u_scores[t_key] = 0.0 if is_cheater else float(score_val)
 
-        total_score = round(sum(u_scores.values()), 2)
+        total_score = cms_total(u_scores, tasks_data, data.get("contests"))
         ranklist.append({
             "username": u_key,
             "first_name": u_info.get("f_name", ""),
